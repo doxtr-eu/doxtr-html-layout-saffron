@@ -220,7 +220,16 @@
     var publicBase = (doc.body && doc.body.getAttribute("data-saffron-public-base-url")) || "";
     var cleanHref = String(href || "").replace(/^(?:\.\.\/)+/, "");
     if (publicBase && /^https?:\/\//i.test(publicBase) && cleanHref.indexOf("_static/") === 0) {
-      return publicBase.replace(/\/+$/, "") + "/" + cleanHref;
+      var trimmedBase = publicBase.replace(/\/+$/, "");
+      if (
+        cleanHref.indexOf("_static/recipes/") === 0 &&
+        doc &&
+        typeof doc.querySelector === "function" &&
+        doc.querySelector("[data-saffron-lang-menu]")
+      ) {
+        trimmedBase = trimmedBase.replace(/\/(?:en|de|fr|it|es|mt)$/i, "");
+      }
+      return trimmedBase + "/" + cleanHref;
     }
     try {
       return new URL(href, loc.href).href;
@@ -547,6 +556,7 @@
     exportBackupJson: exportBackupJson,
     importBackupJson: importBackupJson,
     countStats: countStats,
+    resolveAbsoluteJsonLdUrl: resolveAbsoluteJsonLdUrl,
     initKitchenConnect: initKitchenConnect,
     boot: boot
   };

@@ -102,6 +102,16 @@
     "reis", "fisch", "fleisch", "pilz", "pilze", "wein", "oel", "senf",
   ]);
 
+  const MEASUREMENT_NOISE_RE = /\b(?:(?:c|cuillere|cuilleres)\s+a\s+(?:soupe|cafe)|cucchiai[oi]?\s+da\s+minestra)\b/g;
+  const EXACT_PRIMARY_WORDS = new Set(["salad", "pasta", "soup", "bread", "rice"]);
+
+  function stripMeasurementNoise(str) {
+    return String(str || "")
+      .replace(MEASUREMENT_NOISE_RE, " ")
+      .replace(/\s+/g, " ")
+      .trim();
+  }
+
   function synonymMatchesHaystack(hayPadded, syn, isPrimary) {
     if (!syn) return false;
     const esc = escapeRegex(syn);
@@ -112,13 +122,14 @@
           new RegExp(esc + "($|[^a-z0-9])").test(hayPadded)
         );
       }
-      if (syn.length >= 5) return hayPadded.indexOf(syn) !== -1;
+      if (EXACT_PRIMARY_WORDS.has(syn)) {
+        return new RegExp("(^|[^a-z0-9])" + esc + "($|[^a-z0-9])").test(hayPadded);
+      }
       if (syn.length >= 3) return new RegExp("(^|[^a-z0-9])" + esc).test(hayPadded);
       return new RegExp("(^|[^a-z0-9])" + esc + "($|[^a-z0-9])").test(hayPadded);
     }
     if (new RegExp("(^|[^a-z0-9])" + esc + "($|[^a-z0-9])").test(hayPadded)) return true;
     if (COMPOUND_SUFFIX_WORDS.has(syn) && new RegExp(esc + "($|[^a-z0-9])").test(hayPadded)) return true;
-    if (syn.length >= 5 && syn.indexOf(" ") === -1 && new RegExp("(^|[^a-z0-9])" + esc).test(hayPadded)) return true;
     return false;
   }
 
@@ -337,21 +348,23 @@
     const f = filters || {};
     const q = foldText(f.query);
     if (q) {
-      const hay = foldText(
-        [
-          rec.title,
-          rec.localizedName || "",
-          (rec.alternateNames || []).join(" "),
-          rec.searchTerms || "",
-          rec.summary,
-          rec.course,
-          (rec.courses || []).join(" "),
-          rec.cuisine,
-          rec.season,
-          (rec.diets || []).join(" "),
-          (rec.tags || []).join(" "),
-          (rec.ingredients || []).join(" "),
-        ].join(" ")
+      const hay = stripMeasurementNoise(
+        foldText(
+          [
+            rec.title,
+            rec.localizedName || "",
+            (rec.alternateNames || []).join(" "),
+            rec.searchTerms || "",
+            rec.summary,
+            rec.course,
+            (rec.courses || []).join(" "),
+            rec.cuisine,
+            rec.season,
+            (rec.diets || []).join(" "),
+            (rec.tags || []).join(" "),
+            (rec.ingredients || []).join(" "),
+          ].join(" ")
+        )
       );
       const hayPadded = " " + hay + " ";
       const terms = q.split(/\s+/).filter(Boolean);

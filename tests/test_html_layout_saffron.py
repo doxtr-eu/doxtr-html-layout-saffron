@@ -1395,3 +1395,74 @@ console.log("NUTR_FINDER_NODE_OK");
     assert proc.returncode == 0, proc.stderr + proc.stdout
     assert "NUTR_FINDER_NODE_OK" in proc.stdout
 
+
+def test_finder_search_precision_and_canonical_multilingual_kitchen_url() -> None:
+    import shutil
+
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("node not available")
+    finder_js = (
+        Path(__file__).resolve().parent.parent
+        / "doxtr_html_layout_saffron"
+        / "static"
+        / "doxtr-recipe-finder.js"
+    )
+    kc_js = (
+        Path(__file__).resolve().parent.parent
+        / "doxtr_html_layout_saffron"
+        / "static"
+        / "doxtr-kitchen-connect.js"
+    )
+    from doxtr_theme_saffron.i18n import export_js_i18n_payload
+
+    payload = json.dumps(export_js_i18n_payload("en"))
+    script = f"""
+const assert = require("assert");
+global.window = {{ __DOXTR_SAFFRON_I18N__: {payload} }};
+const finder = require({json.dumps(str(finder_js))});
+const kc = require({json.dumps(str(kc_js))});
+
+const basler = {{ title: "Baslerbrot", summary: "pâte lisse impasto l-għaġina", ingredients: ["1 kg flour"], tags: ["swiss"] }};
+const sourdough = {{ title: "Country Sourdough Boule", summary: "pasta madre ħmira", ingredients: ["500 g flour"], tags: ["sourdough"] }};
+const spag = {{ title: "Spaghetti Bolognese", summary: "Rich ragu", ingredients: ["200 g spaghetti", "1 c. à soupe huile d'olive", "1,5 l acqua salata"], tags: ["pasta"] }};
+const shakshuka = {{ title: "Baked Shakshuka", summary: "Uova e padellate salate", ingredients: ["2 c. à soupe huile d'olive"], tags: ["breakfast"] }};
+const cookies = {{ title: "Hildabrötchen", summary: "Shortbread cookies", searchTerms: "galletas bizcochos", ingredients: ["750 g flour"], tags: ["cookies"] }};
+
+assert.strictEqual(finder.matchesRecipe(spag, {{ query: "spaghetti" }}), true);
+assert.strictEqual(finder.matchesRecipe(basler, {{ query: "spaghetti" }}), false);
+assert.strictEqual(finder.matchesRecipe(sourdough, {{ query: "spaghetti" }}), false);
+assert.strictEqual(finder.matchesRecipe(cookies, {{ query: "spaghetti" }}), false);
+assert.strictEqual(finder.matchesRecipe(cookies, {{ query: "pasta" }}), false);
+assert.strictEqual(finder.matchesRecipe(spag, {{ query: "soup" }}), false);
+assert.strictEqual(finder.matchesRecipe(shakshuka, {{ query: "soup" }}), false);
+assert.strictEqual(finder.matchesRecipe(spag, {{ query: "salad" }}), false);
+assert.strictEqual(finder.matchesRecipe(shakshuka, {{ query: "salad" }}), false);
+assert.strictEqual(finder.matchesRecipe({{ title: "Huevos", summary: "Huevos y sartenes saladas", ingredients: [] }}, {{ query: "salad" }}), false);
+assert.strictEqual(finder.matchesRecipe(cookies, {{ query: "bread" }}), false);
+assert.strictEqual(finder.matchesRecipe(basler, {{ query: "Brot" }}), true);
+
+// Multilingual Kitchen Connect strips /mt on multilingual pages only
+const multiDoc = {{
+  body: {{ getAttribute: (k) => k === "data-saffron-public-base-url" ? "https://openrecipe.ba23.eu/mt" : "" }},
+  querySelector: (sel) => sel === "[data-saffron-lang-menu]" ? {{}} : null,
+}};
+assert.strictEqual(
+  kc.resolveAbsoluteJsonLdUrl("../_static/recipes/baslerbrot.jsonld", multiDoc, {{ href: "https://openrecipe.ba23.eu/mt/bread-baking/baslerbrot.html" }}),
+  "https://openrecipe.ba23.eu/_static/recipes/baslerbrot.jsonld"
+);
+const singleDoc = {{
+  body: {{ getAttribute: (k) => k === "data-saffron-public-base-url" ? "https://example.org/en" : "" }},
+  querySelector: () => null,
+}};
+assert.strictEqual(
+  kc.resolveAbsoluteJsonLdUrl("../_static/recipes/baslerbrot.jsonld", singleDoc, {{ href: "https://example.org/en/bread/baslerbrot.html" }}),
+  "https://example.org/en/_static/recipes/baslerbrot.jsonld"
+);
+console.log("PRECISION_AND_KC_OK");
+"""
+    proc = subprocess.run([node, "-e", script], capture_output=True, text=True, check=False)
+    assert proc.returncode == 0, proc.stderr + proc.stdout
+    assert "PRECISION_AND_KC_OK" in proc.stdout
+
+
