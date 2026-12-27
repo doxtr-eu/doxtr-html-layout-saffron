@@ -344,6 +344,31 @@
     return out;
   }
 
+  function searchableCourseText(course, courses) {
+    const seen = [];
+    const inputs = [];
+    if (course) inputs.push(String(course));
+    if (Array.isArray(courses)) {
+      courses.forEach((c) => {
+        if (c) inputs.push(String(c));
+      });
+    }
+    inputs.forEach((raw) => {
+      const val = raw.trim();
+      if (!val) return;
+      const slash = val.indexOf("/");
+      if (slash >= 0) {
+        const parent = val.slice(0, slash).trim();
+        const leaf = val.slice(slash + 1).trim();
+        if (leaf) seen.push(leaf);
+        if (parent && parent.indexOf("&") < 0) seen.push(parent);
+      } else if (val.indexOf("&") < 0) {
+        seen.push(val);
+      }
+    });
+    return seen.join(" ");
+  }
+
   function matchesRecipe(rec, filters) {
     const f = filters || {};
     const q = foldText(f.query);
@@ -356,8 +381,7 @@
             (rec.alternateNames || []).join(" "),
             rec.searchTerms || "",
             rec.summary,
-            rec.course,
-            (rec.courses || []).join(" "),
+            searchableCourseText(rec.course, rec.courses),
             rec.cuisine,
             rec.season,
             (rec.diets || []).join(" "),

@@ -1442,6 +1442,37 @@ assert.strictEqual(finder.matchesRecipe({{ title: "Huevos", summary: "Huevos y s
 assert.strictEqual(finder.matchesRecipe(cookies, {{ query: "bread" }}), false);
 assert.strictEqual(finder.matchesRecipe(basler, {{ query: "Brot" }}), true);
 
+// Composite parent courses ("soups & salads", "bread & baking") must not leak into search
+const veloute = {{
+  title: "Roasted Butternut Squash & Ginger Velouté",
+  course: "soups & salads",
+  courses: ["soups & salads", "soups & salads / creamy & blended soups"],
+  ingredients: ["1 kg butternut squash"],
+}};
+const roastedSalad = {{
+  title: "Charred Broccolini, Burrata & Preserved Lemon Salad",
+  course: "soups & salads",
+  courses: ["soups & salads", "soups & salads / warm & roasted salads"],
+  ingredients: ["300 g broccolini"],
+}};
+const cookiesWithCourse = {{
+  title: "Hildabrötchen",
+  summary: "Shortbread cookies",
+  searchTerms: "galletas bizcochos",
+  course: "bread & baking",
+  courses: ["bread & baking", "bread & baking / cookies & biscuits"],
+  ingredients: ["750 g flour"],
+}};
+const flatDessert = {{ title: "Crème Brûlée", course: "desserts", ingredients: [] }};
+assert.strictEqual(finder.matchesRecipe(veloute, {{ query: "soup" }}), true);
+assert.strictEqual(finder.matchesRecipe(veloute, {{ query: "salad" }}), false);
+assert.strictEqual(finder.matchesRecipe(roastedSalad, {{ query: "salad" }}), true);
+assert.strictEqual(finder.matchesRecipe(roastedSalad, {{ query: "soup" }}), false);
+assert.strictEqual(finder.matchesRecipe(cookiesWithCourse, {{ query: "bread" }}), false);
+assert.strictEqual(finder.matchesRecipe(cookiesWithCourse, {{ query: "brot" }}), false);
+assert.strictEqual(finder.matchesRecipe(cookiesWithCourse, {{ query: "hobz" }}), false);
+assert.strictEqual(finder.matchesRecipe(flatDessert, {{ query: "desserts" }}), true);
+
 // Multilingual Kitchen Connect strips /mt on multilingual pages only
 const multiDoc = {{
   body: {{ getAttribute: (k) => k === "data-saffron-public-base-url" ? "https://openrecipe.ba23.eu/mt" : "" }},
