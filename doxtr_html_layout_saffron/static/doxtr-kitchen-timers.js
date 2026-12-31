@@ -335,6 +335,87 @@
   let cachedAudio = {};
   let activeFallbackAudio = null;
   let unlockListenersAttached = false;
+  let nativeAuthStatus =
+    (typeof window !== "undefined" &&
+      window.__OPENRECIPE_NATIVE_APP__ &&
+      window.__OPENRECIPE_NATIVE_APP__.notificationStatus) ||
+    null;
+  let timerWakeLock = null;
+  let wakeLockVisibilityAttached = false;
+
+  function getNativeTimerHandler() {
+    try {
+      if (
+        typeof window !== "undefined" &&
+        window.webkit &&
+        window.webkit.messageHandlers &&
+        window.webkit.messageHandlers.openrecipeTimer &&
+        typeof window.webkit.messageHandlers.openrecipeTimer.postMessage === "function"
+      ) {
+        return window.webkit.messageHandlers.openrecipeTimer;
+      }
+    } catch (_) {}
+    return null;
+  }
+
+  function isNativeApp() {
+    return Boolean(getNativeTimerHandler());
+  }
+
+  function postNativeMessage(payload) {
+    const handler = getNativeTimerHandler();
+    if (!handler) return false;
+    try {
+      handler.postMessage(payload);
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  function syncNativeTimers(timers) {
+    return postNativeMessage({
+      type: "SYNC_TIMERS",
+      timers: timers || [],
+      sound: loadSoundSettings(),
+      rootUrl: rootBaseUrl(),
+    });
+  }
+
+  function syncTimerWakeLock(timers) {
+    if (isNativeApp()) return;
+    if (typeof navigator === "undefined" || !navigator.wakeLock || typeof navigator.wakeLock.request !== "function") {
+      return;
+    }
+    const hasRunning = Boolean((timers || []).some((t) => t && t.state === "running"));
+    const isVisible = typeof document === "undefined" || document.visibilityState === "visible";
+    if (hasRunning && isVisible) {
+      if (!timerWakeLock) {
+        try {
+          const req = navigator.wakeLock.request("screen");
+          if (req && typeof req.then === "function") {
+            req
+              .then((sentinel) => {
+                timerWakeLock = sentinel;
+                if (sentinel && typeof sentinel.addEventListener === "function") {
+                  sentinel.addEventListener("release", () => {
+                    if (timerWakeLock === sentinel) timerWakeLock = null;
+                  });
+                }
+              })
+              .catch(() => {});
+          }
+        } catch (_) {}
+      }
+    } else if (!hasRunning && timerWakeLock) {
+      const activeLock = timerWakeLock;
+      timerWakeLock = null;
+      try {
+        const rel = activeLock.release();
+        if (rel && typeof rel.catch === "function") rel.catch(() => {});
+      } catch (_) {}
+    }
+  }
 
   function removeUnlockListeners() {
     if (!unlockListenersAttached || typeof document === "undefined") return;
@@ -507,6 +588,7 @@
   }
 
   function playAlarmBurst(toneOverride) {
+    if (isNativeApp()) return;
     const tone = isValidTone(toneOverride) ? toneOverride : loadSoundSettings().tone;
     const playedWebAudio = playWebAudioTone(tone);
     if (!playedWebAudio) {
@@ -542,6 +624,7 @@
   }
 
   function startAlarmLoop() {
+    if (isNativeApp()) return;
     if (!loadSoundSettings().enabled) return;
     if (alarmIntervalId !== null) return;
     alarmCycleCount = 0;
@@ -565,6 +648,7 @@
       t.state === "finished" ? Object.assign({}, t, { silenced: true, notified: true }) : t
     );
     saveTimers(next);
+    postNativeMessage({ type: "SILENCE_ALARM", timerId: null });
     if (bc) {
       try {
         bc.postMessage({ type: "SILENCE_ALARM" });
@@ -590,6 +674,7 @@
       }
     }
     saveTimers(next);
+    postNativeMessage({ type: "SILENCE_ALARM", timerId: timerId || null });
     broadcast(next);
     renderUI(next);
   }
@@ -616,6 +701,8 @@
 
   function broadcast(timers) {
     syncServiceWorker(timers);
+    syncNativeTimers(timers);
+    syncTimerWakeLock(timers);
     if (bc) {
       try {
         bc.postMessage({ type: "UPDATE", timers });
@@ -623,7 +710,111 @@
     }
   }
 
+  function broadcastLocalOnly(timers) {
+    syncServiceWorker(timers);
+    syncTimerWakeLock(timers);
+    if (bc) {
+      try {
+        bc.postMessage({ type: "UPDATE", timers });
+      } catch (_) {}
+    }
+  }
+
+  function handleNativeAction(action) {
+    if (!action || typeof action !== "object") return;
+    const type = action.type;
+    if (type === "AUTH_STATUS") {
+      nativeAuthStatus = action.status || null;
+      renderDock(reconcileTimers(loadTimers(), Date.now()).timers);
+      return;
+    }
+    if (type === "SILENCE_TIMER") {
+      const targetId = action.timerId;
+      const cur = reconcileTimers(loadTimers(), Date.now()).timers;
+      const next = cur.map((t) =>
+        t.id === targetId ? Object.assign({}, t, { silenced: true, notified: true }) : t
+      );
+      if (!hasRingingTimers(next)) {
+        stopAlarmLoop();
+        if (bc) {
+          try {
+            bc.postMessage({ type: "SILENCE_ALARM" });
+          } catch (_) {}
+        }
+      }
+      saveTimers(next);
+      broadcastLocalOnly(next);
+      renderUI(next);
+      return;
+    }
+    if (type === "SILENCE_ALL") {
+      stopAlarmLoop();
+      const cur = reconcileTimers(loadTimers(), Date.now()).timers;
+      const next = cur.map((t) =>
+        t.state === "finished" ? Object.assign({}, t, { silenced: true, notified: true }) : t
+      );
+      saveTimers(next);
+      if (bc) {
+        try {
+          bc.postMessage({ type: "SILENCE_ALARM" });
+        } catch (_) {}
+      }
+      broadcastLocalOnly(next);
+      renderUI(next);
+      return;
+    }
+    if (type === "SNOOZE_TIMER") {
+      const targetId = action.timerId;
+      const add = Math.max(1, Number(action.addSeconds) || 60);
+      const now = Date.now();
+      const cur = reconcileTimers(loadTimers(), now).timers;
+      const next = cur.map((t) =>
+        t.id === targetId
+          ? Object.assign({}, t, {
+              state: "running",
+              totalSeconds: Math.max(add, Number(t.totalSeconds || 0) + add),
+              endAtMs: now + add * 1000,
+              remainingSeconds: add,
+              notified: false,
+              silenced: false,
+              finishedAtMs: null,
+            })
+          : t
+      );
+      if (!hasRingingTimers(next)) stopAlarmLoop();
+      saveTimers(next);
+      broadcast(next);
+      renderUI(next);
+      return;
+    }
+    if (type === "DISMISS_TIMER") {
+      const targetId = action.timerId;
+      const cur = reconcileTimers(loadTimers(), Date.now()).timers;
+      const next = cur.filter((t) => t.id !== targetId);
+      if (!hasRingingTimers(next)) stopAlarmLoop();
+      saveTimers(next);
+      broadcast(next);
+      renderUI(next);
+      return;
+    }
+    if (type === "TIMER_EXPIRED") {
+      dockOpen = true;
+      renderUI(getCurrentTimers());
+      return;
+    }
+    if (type === "SOUND_SETTINGS" && action.settings) {
+      saveSoundSettings(action.settings);
+      if (bc) {
+        try {
+          bc.postMessage({ type: "SOUND_SETTINGS", settings: loadSoundSettings() });
+        } catch (_) {}
+      }
+      renderDock(reconcileTimers(loadTimers(), Date.now()).timers);
+    }
+  }
+
   function showNotificationFor(timer) {
+    if (isNativeApp()) return;
     const title = "Timer Done: " + (timer.recipeTitle ? timer.recipeTitle + " — " : "") + timer.label;
     const body = timer.recipeTitle ? "Tap to return to " + timer.recipeTitle : "Your kitchen timer finished.";
     const opts = {
@@ -658,6 +849,7 @@
   }
 
   function updateTitleFlash(timers) {
+    if (typeof document === "undefined") return;
     const finished = timers.filter((t) => t.state === "finished");
     if (!finished.length) {
       stopTitleFlash();
@@ -741,13 +933,21 @@
     return next;
   }
 
+  function getPillKey(pill) {
+    if (!pill || !pill.dataset) return "";
+    if (pill.dataset.saffronTimerKey) return pill.dataset.saffronTimerKey;
+    const recipeId = pill.dataset.recipeId || "recipe";
+    const part = pill.dataset.pillIndex || pill.dataset.timerLabel || "timer";
+    return recipeId + "::" + part;
+  }
+
   function hydrateRecipePills(scope) {
     const rootEl = scope || document;
     const timers = reconcileTimers(loadTimers(), Date.now()).timers;
     const byId = new Map();
     timers.forEach((t) => byId.set(t.id, t));
     rootEl.querySelectorAll("[data-saffron-timer-seconds]").forEach((pill) => {
-      const key = pill.dataset.saffronTimerKey || "";
+      const key = getPillKey(pill);
       const textEl = pill.querySelector(".saffron-timer-text") || pill;
       const origLabel = pill.dataset.timerLabel || formatClock(parseInt(pill.dataset.saffronTimerSeconds || "60", 10));
       const t = byId.get(key);
@@ -772,6 +972,7 @@
   }
 
   function renderDock(timers) {
+    if (typeof document === "undefined") return;
     const badge = document.querySelector("[data-saffron-timer-badge]");
     const headerBtn = document.querySelector("[data-saffron-timer-tray-toggle]");
     const dock = document.getElementById("doxtr-timer-dock");
@@ -806,7 +1007,22 @@
       countEl.textContent = timers.length ? timers.length + " active" : "No timers";
     }
     if (permBtn) {
-      if (typeof Notification === "undefined") {
+      if (isNativeApp()) {
+        permBtn.hidden = false;
+        if (nativeAuthStatus === "authorized" || nativeAuthStatus === "provisional") {
+          permBtn.textContent = "Native Alerts On";
+          permBtn.disabled = true;
+          permBtn.classList.add("is-active");
+        } else if (nativeAuthStatus === "denied") {
+          permBtn.textContent = "Alerts Blocked (Settings)";
+          permBtn.disabled = false;
+          permBtn.classList.remove("is-active");
+        } else {
+          permBtn.textContent = "Enable iOS Alerts";
+          permBtn.disabled = false;
+          permBtn.classList.remove("is-active");
+        }
+      } else if (typeof Notification === "undefined") {
         permBtn.hidden = true;
       } else if (Notification.permission === "granted") {
         permBtn.textContent = "Alerts On";
@@ -991,6 +1207,7 @@
   }
 
   function renderUI(timers) {
+    if (typeof document === "undefined") return;
     hydrateRecipePills(document);
     renderDock(timers);
     updateTitleFlash(timers);
@@ -998,7 +1215,7 @@
 
   function toggleRecipePill(pill) {
     unlockAudio();
-    const key = pill.dataset.saffronTimerKey || "recipe::" + (pill.dataset.timerLabel || "timer");
+    const key = getPillKey(pill) || "recipe::" + (pill.dataset.timerLabel || "timer");
     const totalSecs = parseInt(pill.dataset.saffronTimerSeconds || "60", 10);
     const label = pill.dataset.timerLabel || formatClock(totalSecs);
     const recipeId = pill.dataset.recipeId || "recipe";
@@ -1053,7 +1270,7 @@
   }
 
   function resetRecipePill(pill) {
-    const key = pill.dataset.saffronTimerKey || "";
+    const key = getPillKey(pill);
     if (!key) return;
     mutateTimers((arr) => arr.filter((t) => t.id !== key));
   }
@@ -1114,6 +1331,8 @@
             bc.postMessage({ type: "SOUND_SETTINGS", settings: next });
           } catch (_) {}
         }
+        postNativeMessage({ type: "SOUND_SETTINGS", settings: next });
+        syncNativeTimers(reconcileTimers(loadTimers(), Date.now()).timers);
         renderDock(reconcileTimers(loadTimers(), Date.now()).timers);
       });
     }
@@ -1128,6 +1347,8 @@
             bc.postMessage({ type: "SOUND_SETTINGS", settings: next });
           } catch (_) {}
         }
+        postNativeMessage({ type: "SOUND_SETTINGS", settings: next });
+        syncNativeTimers(reconcileTimers(loadTimers(), Date.now()).timers);
         renderDock(reconcileTimers(loadTimers(), Date.now()).timers);
       });
     }
@@ -1135,17 +1356,27 @@
     if (testBtn) {
       testBtn.addEventListener("click", () => {
         unlockAudio();
-        playAlarmBurst(loadSoundSettings().tone);
+        if (isNativeApp()) {
+          postNativeMessage({ type: "TEST_SOUND", tone: loadSoundSettings().tone });
+        } else {
+          playAlarmBurst(loadSoundSettings().tone);
+        }
       });
     }
     const permBtn = dock.querySelector("[data-saffron-timer-notify-btn]");
-    if (permBtn && typeof Notification !== "undefined") {
+    if (permBtn) {
       permBtn.addEventListener("click", async () => {
         unlockAudio();
-        try {
-          await Notification.requestPermission();
-        } catch (_) {}
-        renderDock(getCurrentTimers());
+        if (isNativeApp()) {
+          postNativeMessage({ type: "REQUEST_PERMISSION" });
+          return;
+        }
+        if (typeof Notification !== "undefined") {
+          try {
+            await Notification.requestPermission();
+          } catch (_) {}
+          renderDock(getCurrentTimers());
+        }
       });
     }
     const form = dock.querySelector("[data-saffron-timer-custom-form]");
@@ -1226,6 +1457,19 @@
       dockOpen = true;
     }
     renderUI(initial);
+    syncTimerWakeLock(initial);
+    if (!wakeLockVisibilityAttached) {
+      document.addEventListener("visibilitychange", () => {
+        if (document.visibilityState === "visible") {
+          syncTimerWakeLock(reconcileTimers(loadTimers(), Date.now()).timers);
+        }
+      });
+      wakeLockVisibilityAttached = true;
+    }
+    if (isNativeApp()) {
+      syncNativeTimers(initial);
+      postNativeMessage({ type: "GET_STATUS" });
+    }
 
     if (tickId !== null) clearInterval(tickId);
     tickId = setInterval(() => {
@@ -1263,6 +1507,9 @@
     toggleRecipePill,
     resetRecipePill,
     hydrateRecipePills,
+    isNativeApp,
+    syncNativeTimers,
+    handleNativeAction,
     boot,
   };
 });

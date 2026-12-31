@@ -334,6 +334,55 @@ const ipOverride = mix.computeIngredientMixProfile(ingList, 100, 200);
 assert.strictEqual(ipOverride.totalWeightG, 200);
 assert.strictEqual(Math.round(ipOverride.per100g[0].value), 451);
 
+// Native iPadOS/iOS WKWebView timer bridge
+const bridgeMem = new Map();
+globalThis.localStorage = {{
+  getItem: (k) => (bridgeMem.has(k) ? bridgeMem.get(k) : null),
+  setItem: (k, v) => bridgeMem.set(k, String(v)),
+}};
+const nativeSent = [];
+globalThis.window = {{
+  location: {{ href: "https://openrecipe.eu/recipes/bolognese.html" }},
+  webkit: {{
+    messageHandlers: {{
+      openrecipeTimer: {{
+        postMessage: (msg) => nativeSent.push(msg),
+      }},
+    }},
+  }},
+}};
+assert.strictEqual(timers.isNativeApp(), true);
+const ntNow = Date.now();
+const ntList = [{{
+  id: "bolognese::0",
+  recipeId: "bolognese",
+  recipeTitle: "Spaghetti Bolognese",
+  label: "9 min",
+  totalSeconds: 540,
+  remainingSeconds: 540,
+  endAtMs: ntNow + 540000,
+  state: "running",
+  notified: false,
+  silenced: false,
+}}];
+timers.saveTimers(ntList);
+assert.strictEqual(timers.syncNativeTimers(ntList), true);
+assert.strictEqual(nativeSent[0].type, "SYNC_TIMERS");
+assert.strictEqual(nativeSent[0].timers[0].id, "bolognese::0");
+timers.handleNativeAction({{ type: "AUTH_STATUS", status: "authorized" }});
+timers.saveTimers([Object.assign({{}}, ntList[0], {{ state: "finished", remainingSeconds: 0, silenced: false }})]);
+nativeSent.length = 0;
+timers.handleNativeAction({{ type: "SILENCE_TIMER", timerId: "bolognese::0" }});
+assert.strictEqual(timers.loadTimers()[0].silenced, true);
+assert.strictEqual(nativeSent.some((m) => m.type === "SILENCE_ALARM"), false);
+timers.handleNativeAction({{ type: "SNOOZE_TIMER", timerId: "bolognese::0", addSeconds: 60 }});
+assert.strictEqual(timers.loadTimers()[0].state, "running");
+assert.strictEqual(timers.loadTimers()[0].remainingSeconds, 60);
+timers.handleNativeAction({{ type: "SOUND_SETTINGS", settings: {{ enabled: true, tone: "chime" }} }});
+assert.deepStrictEqual(timers.loadSoundSettings(), {{ enabled: true, tone: "chime" }});
+timers.handleNativeAction({{ type: "DISMISS_TIMER", timerId: "bolognese::0" }});
+assert.strictEqual(timers.loadTimers().length, 0);
+
 console.log("JS_TIMERS_AND_MIX_OK");
 """
     proc = subprocess.run(["node", "-e", script], capture_output=True, text=True, check=True)
@@ -362,7 +411,7 @@ def test_remix_modal_js_bookmarklet_and_css(tmp_path: Path) -> None:
         'project = "RemixBook"\n'
         'extensions = ["doxtr_html_layout_saffron"]\n'
         'html_theme = "doxtr_saffron"\n'
-        'doxtr_theme_saffron_contribute_url = "https://github.com/doxtr/doxkitchen"\n',
+        'doxtr_theme_saffron_contribute_url = "https://github.com/doxtr-eu/doxkitchen"\n',
         encoding="utf-8",
     )
     (src / "index.rst").write_text("RemixBook\n=========\n\nHi.\n", encoding="utf-8")
@@ -448,7 +497,7 @@ assert.strictEqual(remix.decodeImportHash("#saffron-import=clipboard").mode, "cl
 
 // GitHub deep link normal & >7500-char fallback
 const ghOk = remix.buildGitHubNewFileUrl({{
-  repoUrl: "https://github.com/doxtr/doxkitchen",
+  repoUrl: "https://github.com/doxtr-eu/doxkitchen",
   branch: "main",
   sourceDir: "source",
   chapter: "mains",
@@ -456,10 +505,10 @@ const ghOk = remix.buildGitHubNewFileUrl({{
   jsonText: '{{"name":"My Dish"}}',
 }});
 assert.strictEqual(ghOk.valueOmitted, false);
-assert(ghOk.url.startsWith("https://github.com/doxtr/doxkitchen/new/main/source/mains?filename=my-dish.jsonld&value="));
+assert(ghOk.url.startsWith("https://github.com/doxtr-eu/doxkitchen/new/main/source/mains?filename=my-dish.jsonld&value="));
 
 const ghBig = remix.buildGitHubNewFileUrl({{
-  repoUrl: "https://github.com/doxtr/doxkitchen",
+  repoUrl: "https://github.com/doxtr-eu/doxkitchen",
   branch: "main",
   sourceDir: "source",
   chapter: "mains",
@@ -470,7 +519,7 @@ assert.strictEqual(ghBig.valueOmitted, true);
 assert(!ghBig.url.includes("&value="));
 
 // Bookmarklet JS syntax check
-const bm = remix.buildBookmarkletHref("https://doxtr.github.io/doxkitchen/");
+const bm = remix.buildBookmarkletHref("https://doxtr-eu.github.io/doxkitchen/");
 assert(bm.startsWith("javascript:"));
 new Function(bm.slice("javascript:".length));
 
